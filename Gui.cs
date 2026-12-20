@@ -84,14 +84,23 @@ internal sealed class MainForm : Form
             _monitors.Items.Add(new MonitorItem { Display = d, Tag = Program.MonitorTag(d), Position = position });
         }
 
-        // Preselect whatever the config selector resolves to.
+        // Preselect whatever the config selector resolves to. An unresolvable or
+        // ambiguous selector (e.g. identical monitors) is not guessed - the monitor
+        // list stays unselected so the user picks the exact display manually.
         var cfg = Program.LoadConfig();
-        var selected = Program.SelectMonitor(displays, cfg.Monitor);
+        Program.Display? selected;
+        try
+        {
+            selected = Program.SelectMonitor(displays, cfg.Monitor);
+        }
+        catch (InvalidOperationException ex)
+        {
+            ShowStatus(ex.Message, error: true);
+            return;
+        }
         var idx = displays.FindIndex(d => selected != null && d.MonitorId == selected.MonitorId);
         if (idx >= 0)
             _monitors.SelectedIndex = idx;
-        else if (_monitors.Items.Count > 0)
-            _monitors.SelectedIndex = 0;
     }
 
     private void BrowseForGame()

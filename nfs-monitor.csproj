@@ -10,4 +10,9 @@
     <RootNamespace>NfsMonitor</RootNamespace>
   </PropertyGroup>
 
+  <ItemGroup>
+    <Compile Remove="tests/**/*.cs" />
+    <InternalsVisibleTo Include="RegressionTests" />
+  </ItemGroup>
+
 </Project>

@@ -142,10 +142,18 @@ internal static class Program
             var monitors = EnumerateDisplays();
             foreach (var d in monitors)
                 Log($"{d.DeviceName}  primary={d.IsPrimary}  pos=({d.X},{d.Y})  {d.Width}x{d.Height}  [{d.MonitorName}]  id={d.MonitorId}");
-            var selected = SelectMonitor(monitors, cfg.Monitor);
-            Log(selected is null
-                ? $"selector '{cfg.Monitor}' matches nothing"
-                : $"selector '{cfg.Monitor}' -> {selected.MonitorName} ({selected.DeviceName})");
+            try
+            {
+                var selected = SelectMonitor(monitors, cfg.Monitor);
+                Log(selected is null
+                    ? $"selector '{cfg.Monitor}' matches nothing"
+                    : $"selector '{cfg.Monitor}' -> {selected.MonitorName} ({selected.DeviceName})");
+            }
+            catch (InvalidOperationException ex)
+            {
+                // Ambiguous selector: report it, --list itself stays read-only and safe.
+                Log($"selector '{cfg.Monitor}': {ex.Message}");
+            }
             return 0;
         }
 
@@ -156,11 +164,12 @@ internal static class Program
         {
             Log("Another instance is already running - exiting.");
             MessageBox(IntPtr.Zero, "nfs-monitor is already running (waiting for the game to exit).", "nfs-monitor", 0x40 /* MB_ICONINFORMATION */);
-            return 0;
+            return args.Contains("--restore") ? 1 : 0;
         }
 
         // Crash recovery: if a previous run was killed mid-game, restore first.
-        RestorePending(cfg);
+        var session = new PrimarySession(StatePath, EnumerateDisplays, d => SetPrimary(cfg, d));
+        session.RestorePending();
 
         if (args.Contains("--restore"))
         {
@@ -168,44 +177,27 @@ internal static class Program
             return 0;
         }
 
-        if (args.Contains("--selftest"))
-        {
-            Log("--- selftest: switching primary and back ---");
-            var displays = EnumerateDisplays();
-            var target = SelectMonitor(displays, cfg.Monitor) ?? throw new InvalidOperationException($"Monitor '{cfg.Monitor}' not found.");
-            var original = displays.First(d => d.IsPrimary);
-            Log($"selftest target: {target.MonitorName} ({target.MonitorId})");
-            SetPrimary(cfg, target);
-            Thread.Sleep(3000);
-            SetPrimary(cfg, original);
-            Log("--- selftest done ---");
-            return 0;
-        }
-
-        if (!File.Exists(cfg.GamePath))
+        bool selfTest = args.Contains("--selftest");
+        if (!selfTest && !File.Exists(cfg.GamePath))
             throw new FileNotFoundException($"Game executable not found:\n{cfg.GamePath}\n\nEdit {ConfigPath}");
 
         var all = EnumerateDisplays();
         var gameMonitor = SelectMonitor(all, cfg.Monitor) ?? throw new InvalidOperationException($"Monitor '{cfg.Monitor}' not found. Run with --list to see monitors, edit {ConfigPath}.");
-        var originalPrimary = all.First(d => d.IsPrimary);
+        var originalPrimary = all.Single(d => d.IsPrimary);
+        if (!gameMonitor.IsPrimary && all.Count(d => string.Equals(d.MonitorId, originalPrimary.MonitorId, StringComparison.OrdinalIgnoreCase)) != 1)
+            throw new InvalidOperationException("Cannot switch safely: the original primary monitor has no unique ID.");
         foreach (var d in all)
             Log($"display {d.DeviceName} primary={d.IsPrimary} pos=({d.X},{d.Y}) {d.Width}x{d.Height} [{d.MonitorName}]");
         Log($"target: {gameMonitor.MonitorName} ({gameMonitor.DeviceName}), game: {cfg.GamePath}");
 
-        if (gameMonitor.MonitorId == originalPrimary.MonitorId)
+        session.Run(originalPrimary, gameMonitor, () =>
         {
-            Log("Target is already primary - no switch needed.");
-        }
-        else
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(StatePath)!);
-            File.WriteAllText(StatePath, originalPrimary.MonitorId);
-            SetPrimary(cfg, gameMonitor);
-            Log($"Primary switched to {gameMonitor.MonitorName}.");
-        }
-
-        try
-        {
+            if (selfTest)
+            {
+                Log("Selftest: waiting 3 s before restoring.");
+                Thread.Sleep(3000);
+                return;
+            }
             var psi = new ProcessStartInfo
             {
                 FileName = cfg.GamePath,
@@ -216,11 +208,7 @@ internal static class Program
             Log($"Game started (pid {game.Id}). Waiting for exit...");
             game.WaitForExit();
             Log("Game exited.");
-        }
-        finally
-        {
-            RestorePending(cfg);
-        }
+        });
 
         return 0;
     }
@@ -233,25 +221,29 @@ internal static class Program
         return null;
     }
 
-    /// <summary>Stable command-line selector for a display: EDID id without the volatile instance suffix.</summary>
-    internal static string MonitorSelector(Display d)
+    /// <summary>Prefix marking the exact, unambiguous selector form: id:&lt;full MonitorId&gt;.</summary>
+    internal const string IdSelectorPrefix = "id:";
+
+    /// <summary>
+    /// Stable, unambiguous command-line selector for a display: "id:" plus the full
+    /// EDID hardware id. Two identical monitors share the short form (MONITOR\SAM75B3),
+    /// so only the full id — which includes the per-port instance suffix — pinpoints
+    /// one specific physical display.
+    /// </summary>
+    internal static string MonitorSelector(Display d) => IdSelectorPrefix + d.MonitorId;
+
+    /// <summary>Short display label, e.g. "SAM75B3" (independent of the saved selector).</summary>
+    internal static string MonitorTag(Display d)
     {
-        // MONITOR\SAM75B3\{guid}\0004 -> MONITOR\SAM75B3 (the {guid}\instance part is not stable)
         var id = d.MonitorId;
         if (id.StartsWith("MONITOR\\", StringComparison.OrdinalIgnoreCase))
         {
-            var cut = id.IndexOf('{');
-            if (cut > "MONITOR\\".Length)
-                return id[..(cut - 1)];
+            var rest = id["MONITOR\\".Length..];
+            var cut = rest.IndexOf('\\');
+            if (cut > 0)
+                return rest[..cut];
         }
-        return id;
-    }
-
-    /// <summary>Short display label, e.g. "SAM75B3".</summary>
-    internal static string MonitorTag(Display d)
-    {
-        var sel = MonitorSelector(d);
-        return sel.StartsWith("MONITOR\\", StringComparison.OrdinalIgnoreCase) ? sel["MONITOR\\".Length..] : sel;
+        return d.MonitorName;
     }
 
     /// <summary>Creates a desktop shortcut that launches this exe with --game/--monitor arguments.</summary>
@@ -260,8 +252,12 @@ internal static class Program
         if (!File.Exists(gamePath))
             throw new FileNotFoundException($"Game executable not found:\n{gamePath}");
         var displays = EnumerateDisplays();
+        // SelectMonitor throws InvalidOperationException itself when the selector is
+        // ambiguous; a null result here means it matched nothing at all.
         var target = SelectMonitor(displays, monitorSelector)
-            ?? throw new InvalidOperationException($"Monitor '{monitorSelector}' not found. Run with --list to see monitors.");
+            ?? throw new InvalidOperationException(
+                $"Monitor '{monitorSelector}' not found among the attached displays. " +
+                $"Run with --list to see the exact ids, or pick the monitor in the GUI.");
 
         var name = string.IsNullOrWhiteSpace(shortcutName)
             ? $"{Path.GetFileNameWithoutExtension(gamePath)} — {MonitorTag(target)}"
@@ -286,33 +282,6 @@ internal static class Program
             return def;
         }
         return JsonSerializer.Deserialize<Config>(File.ReadAllText(ConfigPath)) ?? new Config();
-    }
-
-    /// <summary>If a previous run died before restoring, put the old primary back.</summary>
-    private static void RestorePending(Config cfg)
-    {
-        if (!File.Exists(StatePath))
-            return;
-        var monitorId = File.ReadAllText(StatePath).Trim();
-        try
-        {
-            var displays = EnumerateDisplays();
-            var target = displays.FirstOrDefault(d => d.MonitorId == monitorId);
-            if (target == null)
-            {
-                Log($"Pending restore: monitor {monitorId} no longer exists - nothing to do.");
-            }
-            else if (!target.IsPrimary)
-            {
-                SetPrimary(cfg, target);
-                Log($"Restored primary to {target.MonitorName} (pending state).");
-            }
-            File.Delete(StatePath);
-        }
-        catch (Exception ex)
-        {
-            Log($"Pending restore failed for {monitorId}: {ex.Message}");
-        }
     }
 
     internal static List<Display> EnumerateDisplays()
@@ -362,6 +331,26 @@ internal static class Program
     internal static Display? SelectMonitor(List<Display> displays, string selector)
     {
         var s = selector.Trim();
+
+        // Ambiguity is a distinct, actionable failure: never fall back to the first
+        // match. The GUI stays available for picking the exact display manually.
+        Display? Unambiguous(List<Display> matches)
+        {
+            if (matches.Count > 1)
+                throw new InvalidOperationException(
+                    $"Monitor selector '{s}' is ambiguous: it matches {matches.Count} attached displays " +
+                    $"({string.Join(", ", matches.Select(d => $"{d.MonitorName} at ({d.X},{d.Y})"))}). " +
+                    $"Use the exact 'id:<MonitorId>' selector from --list, or pick the monitor in the GUI.");
+            return matches.SingleOrDefault();
+        }
+
+        // Exact form saved by the GUI/shortcuts: "id:<full MonitorId>" - strict match.
+        // Even here several displays could share the same full id, so ambiguity throws.
+        if (s.StartsWith(IdSelectorPrefix, StringComparison.OrdinalIgnoreCase))
+            return Unambiguous(displays
+                .Where(d => string.Equals(d.MonitorId, s[IdSelectorPrefix.Length..], StringComparison.OrdinalIgnoreCase))
+                .ToList());
+
         switch (s.ToLowerInvariant())
         {
             case "left":
@@ -376,11 +365,16 @@ internal static class Program
         if (int.TryParse(s, out int idx) && idx >= 1 && idx <= displays.Count)
             return displays.OrderBy(d => d.X).ElementAt(idx - 1);
 
-        // Otherwise treat it as a monitor match: EDID id (e.g. "SAM75B3" from --list,
-        // stable across topology changes) or model name, case-insensitive substring.
-        return displays.FirstOrDefault(d =>
-            d.MonitorId.Contains(s, StringComparison.OrdinalIgnoreCase) ||
-            d.MonitorName.Contains(s, StringComparison.OrdinalIgnoreCase));
+        // Legacy free-form selector: case-insensitive substring against the EDID id
+        // or model name (covers old shortcuts like "MONITOR\SAM75B3" too). Identical
+        // monitors share those strings, so it is accepted only when it resolves to
+        // exactly one display; an ambiguous selector throws instead of silently
+        // picking the first one.
+        return Unambiguous(displays
+            .Where(d =>
+                d.MonitorId.Contains(s, StringComparison.OrdinalIgnoreCase) ||
+                d.MonitorName.Contains(s, StringComparison.OrdinalIgnoreCase))
+            .ToList());
     }
 
     /// <summary>
@@ -390,7 +384,7 @@ internal static class Program
     /// </summary>
     private static void SetPrimary(Config cfg, Display target)
     {
-        var currentName = EnumerateDisplays().FirstOrDefault(d => d.MonitorId == target.MonitorId)?.DeviceName
+        var currentName = EnumerateDisplays().SingleOrDefault(d => string.Equals(d.MonitorId, target.MonitorId, StringComparison.OrdinalIgnoreCase))?.DeviceName
             ?? throw new InvalidOperationException($"Monitor {target.MonitorName} ({target.MonitorId}) is no longer attached.");
 
         var psi = new ProcessStartInfo
@@ -411,7 +405,7 @@ internal static class Program
         // The switch is asynchronous - wait until it actually took effect.
         for (int i = 0; i < 100; i++)
         {
-            if (EnumerateDisplays().Any(d => d.MonitorId == target.MonitorId && d.IsPrimary))
+            if (EnumerateDisplays().SingleOrDefault(d => string.Equals(d.MonitorId, target.MonitorId, StringComparison.OrdinalIgnoreCase))?.IsPrimary == true)
                 return;
             Thread.Sleep(100);
         }
