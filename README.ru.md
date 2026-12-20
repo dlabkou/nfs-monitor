@@ -90,3 +90,7 @@
 - Мониторы различаются по аппаратному идентификатору, а не по номеру `\\.\DISPLAYn`, который Windows может изменить. Если выбранный экран уже основной, ничего не переключается.
 
 Лог работы — `nfs-monitor.log` рядом с `nfs-monitor.exe`.
+
+## Лицензия
+
+Исходный код nfs-monitor распространяется по [лицензии MIT](./LICENSE). В ZIP релиза дополнительно входит NirSoft MultiMonitorTool — она **не** покрывается этой лицензией и остаётся freeware на условиях NirSoft (https://www.nirsoft.net/utils/multi_monitor_tool.html).

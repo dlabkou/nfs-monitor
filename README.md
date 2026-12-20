@@ -123,3 +123,7 @@ next to the launcher (as in the release ZIP), on PATH, or at a configured full p
 - If the target is already primary, no switch happens at all.
 
 Everything is logged to `nfs-monitor.log` next to the exe.
+
+## License
+
+The nfs-monitor source code is released under the [MIT License](./LICENSE). The release ZIP additionally bundles NirSoft MultiMonitorTool, which is **not** covered by this license and remains freeware under NirSoft's own terms (https://www.nirsoft.net/utils/multi_monitor_tool.html).
