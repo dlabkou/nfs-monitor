@@ -12,6 +12,8 @@ Underground) on a multi-monitor setup. Such games always render on the
 promotes the monitor you choose to primary, runs the game, and restores the
 original primary when the game exits.
 
+![The nfs-monitor game launcher](./UI.png)
+
 ## How you use it
 
 1. Download the Windows x64 ZIP from [GitHub Releases](https://github.com/dlabkou/nfs-monitor/releases), extract **all files** to a permanent, writable folder, then double-click `nfs-monitor.exe`. The ZIP includes the .NET runtime and the original NirSoft MultiMonitorTool distribution.
