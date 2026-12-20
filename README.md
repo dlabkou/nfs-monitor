@@ -1,5 +1,7 @@
 # nfs-monitor
 
+**English** · [Русский](./README.ru.md)
+
 **[Download for Windows (64-bit) — ZIP, v1.0.0](https://github.com/dlabkou/nfs-monitor/releases/download/v1.0.0/nfs-monitor-v1.0.0-win-x64.zip)** · [All releases](https://github.com/dlabkou/nfs-monitor/releases)
 
 Right-click the downloaded ZIP, choose **Extract All**, then open the extracted folder and double-click `nfs-monitor.exe`. No installer or separate .NET download is needed.
